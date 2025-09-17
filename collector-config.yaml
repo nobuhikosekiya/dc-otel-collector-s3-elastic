@@ -1,0 +1,192 @@
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+      http:
+        endpoint: 0.0.0.0:4318
+
+  # Receiver for platform specific log files
+  filelog/platformlogs:
+    include: [ /var/log/*.log ]
+    retry_on_failure:
+      enabled: true
+    start_at: end
+    # storage: file_storage
+#   start_at: beginning
+
+  # Receiver for CPU, Disk, Memory, and Filesystem metrics
+  hostmetrics/system:
+    collection_interval: 30s
+    scrapers:
+      disk:
+      filesystem:
+      cpu:
+        metrics:
+          system.cpu.utilization:
+            enabled: true
+          system.cpu.logical.count:
+            enabled: true
+      memory:
+        metrics:
+          system.memory.utilization:
+            enabled: true
+      process:
+        mute_process_exe_error: true
+        mute_process_io_error: true
+        mute_process_user_error: true
+        metrics:
+          process.threads:
+            enabled: true
+          process.open_file_descriptors:
+            enabled: true
+          process.memory.utilization:
+            enabled: true
+          process.disk.operations:
+            enabled: true
+      network:
+      processes:
+      load:
+
+processors:
+  batch:
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 2000
+  resourcedetection:
+    detectors: ["system"]
+    system:
+      hostname_sources: ["os"]
+      resource_attributes:
+        host.name:
+          enabled: true
+        host.id:
+          enabled: false
+        host.arch:
+          enabled: true
+        host.ip:
+          enabled: true
+        host.mac:
+          enabled: true
+        host.cpu.vendor.id:
+          enabled: true
+        host.cpu.family:
+          enabled: true
+        host.cpu.model.id:
+          enabled: true
+        host.cpu.model.name:
+          enabled: true
+        host.cpu.stepping:
+          enabled: true
+        host.cpu.cache.l2.size:
+          enabled: true
+        os.description:
+          enabled: true
+        os.type:
+          enabled: true
+  attributes/dataset:
+    actions:
+      - key: event.dataset
+        from_attribute: data_stream.dataset
+        action: upsert
+  resource/process:
+    attributes:
+      - key: process.executable.name
+        action: delete
+      - key: process.executable.path
+        action: delete
+
+exporters:
+  debug:
+    verbosity: detailed
+
+  otlp:
+    # Elastic APM server https endpoint without the "https://" prefix
+    endpoint: "${ELASTIC_APM_SERVER_ENDPOINT}"
+    headers:
+      # Elastic APM Server secret token
+      Authorization: "Bearer ${ELASTIC_APM_SECRET_TOKEN}"
+
+  # Exporter to send logs and metrics to Elasticsearch
+  elasticsearch/ecs:
+    endpoints: [ "${ELASTICSEARCH_URL}" ]
+    api_key: "${ELASTICSEARCH_API_KEY}"
+    mapping:
+      mode: ecs
+    logs_dynamic_index:
+      enabled: true
+    metrics_dynamic_index:
+      enabled: true
+    traces_dynamic_index:
+      enabled: true
+  elasticsearch/otel:
+    endpoints: [ "${ELASTICSEARCH_URL}" ]
+    api_key: "${ELASTICSEARCH_API_KEY}"
+    mapping:
+      mode: otel
+    logs_dynamic_index:
+      enabled: true
+    metrics_dynamic_index:
+      enabled: true
+    traces_dynamic_index:
+      enabled: true
+
+  awss3/metrics:
+    s3uploader:
+      region: "${AWS_REGION}"
+      s3_bucket: "${AWS_S3_BUCKET}"
+      s3_prefix: 'metric'
+
+    # Optional (disabled by default)
+    sending_queue:
+      enabled: true
+      num_consumers: 10
+      queue_size: 100
+
+    # Optional (5s by default)
+    timeout: 20s      
+
+  awss3/traces:
+    s3uploader:
+      region: "${AWS_REGION}"
+      s3_bucket: "${AWS_S3_BUCKET}"
+      s3_prefix: 'traces'
+
+    # Optional (disabled by default)
+    sending_queue:
+      enabled: true
+      num_consumers: 10
+      queue_size: 100
+
+    # Optional (5s by default)
+    timeout: 20s  
+
+  awss3/logs:
+    s3uploader:
+      region: "${AWS_REGION}"
+      s3_bucket: "${AWS_S3_BUCKET}"
+      s3_prefix: 'logs'
+
+    # Optional (disabled by default)
+    sending_queue:
+      enabled: true
+      num_consumers: 10
+      queue_size: 100
+
+    # Optional (5s by default)
+    timeout: 20s  
+
+service:
+  pipelines:
+    metrics/hostmetrics:
+      receivers: [hostmetrics/system]
+      processors: [resourcedetection, attributes/dataset, resource/process]
+      exporters: [elasticsearch/ecs, awss3/metrics]
+    logs/platformlogs:
+      receivers: [filelog/platformlogs]
+      processors: [resourcedetection]
+      exporters: [elasticsearch/otel, awss3/logs]
+    traces:
+      receivers: [otlp]
+      processors: [memory_limiter, batch]
+      exporters: [otlp, debug, awss3/traces]
